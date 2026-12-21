@@ -1,0 +1,36 @@
+name: YTWatch
+options:
+  bundleIdPrefix: com.local
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+targets:
+  YTWatch:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - YTWatch
+    info:
+      path: YTWatch/Info.plist
+      properties:
+        CFBundleDisplayName: YTWatch
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.local.ytwatch
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  YTWatch:
+    build:
+      targets:
+        YTWatch: all
+    run:
+      config: Debug
