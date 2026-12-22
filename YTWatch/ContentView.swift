@@ -6,6 +6,8 @@ struct ContentView: View {
     @State private var artworkPickerItem: PhotosPickerItem?
     @State private var pendingArtworkImage: UIImage?
     @State private var showArtworkCrop = false
+    @State private var showArtworkPicker = false
+    @State private var artworkStatus: String?
 
     var body: some View {
         NavigationView {
@@ -27,9 +29,14 @@ struct ContentView: View {
                     Toggle("Hiện thay đổi từ lúc Start", isOn: $controller.showDelta)
                     Toggle("Ảnh bìa vẽ số tự động", isOn: $controller.showArtwork)
                     Toggle("Hiện giờ cập nhật ở album", isOn: $controller.showUpdatedTime)
-                    PhotosPicker(selection: $artworkPickerItem, matching: .images) {
-                        Text(controller.hasCustomArtwork
-                             ? "Đổi ảnh bìa của anh" : "Chọn ảnh bìa của anh")
+                    Button(controller.hasCustomArtwork
+                           ? "Đổi ảnh bìa của anh" : "Chọn ảnh bìa của anh") {
+                        showArtworkPicker = true
+                    }
+                    if let artworkStatus {
+                        Text(artworkStatus)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
                     }
                     if let preview = controller.customArtworkPreview {
                         HStack {
@@ -145,6 +152,40 @@ struct ContentView: View {
             .navigationTitle("YTWatch")
         }
         .navigationViewStyle(.stack)
+        .photosPicker(isPresented: $showArtworkPicker,
+                      selection: $artworkPickerItem, matching: .images)
+        .onChange(of: artworkPickerItem) { item in
+            guard let item else { return }
+            artworkStatus = "Đang tải ảnh đã chọn..."
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                await MainActor.run {
+                    artworkPickerItem = nil
+                    if let data, let image = UIImage(data: data) {
+                        pendingArtworkImage = image
+                        artworkStatus = "Đã tải ảnh, đang mở màn hình cắt..."
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                            showArtworkCrop = true
+                        }
+                    } else {
+                        artworkStatus = "Không tải được ảnh này. Thử ảnh khác, hoặc mở ảnh trong app Ảnh trước rồi chọn lại."
+                        controller.reportArtworkLoadFailure()
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showArtworkCrop) {
+            if let pendingArtworkImage {
+                ArtworkCropView(image: pendingArtworkImage) { cropped in
+                    controller.setCustomArtwork(image: cropped)
+                    artworkStatus = "Đã dùng ảnh bìa của anh."
+                    showArtworkCrop = false
+                } onCancel: {
+                    artworkStatus = "Đã hủy cắt ảnh."
+                    showArtworkCrop = false
+                }
+            }
+        }
     }
 
     private static let minutesFormatter: NumberFormatter = {
