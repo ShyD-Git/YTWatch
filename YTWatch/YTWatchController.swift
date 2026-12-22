@@ -50,9 +50,25 @@ final class YTWatchController: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published var refreshIntervalMinutes: Int {
         didSet {
+            let clamped = min(max(refreshIntervalMinutes, 0), 1440)
+            if clamped != refreshIntervalMinutes {
+                refreshIntervalMinutes = clamped
+                return
+            }
             UserDefaults.standard.set(refreshIntervalMinutes, forKey: Self.intervalKey)
             if isRunning {
                 scheduleAutoRefresh()
+                if let stats {
+                    updateNowPlaying(with: stats)
+                }
+            }
+        }
+    }
+    @Published var mergeAllIntoTitle: Bool {
+        didSet {
+            UserDefaults.standard.set(mergeAllIntoTitle, forKey: Self.mergeTitleKey)
+            if isRunning, let stats {
+                updateNowPlaying(with: stats)
             }
         }
     }
@@ -65,12 +81,22 @@ final class YTWatchController: ObservableObject {
     private static let channelKey = "ytwatch.channel"
     private static let apiKeyKey = "ytwatch.apiKey"
     private static let intervalKey = "ytwatch.refreshIntervalMinutes"
+    private static let mergeTitleKey = "ytwatch.mergeAllIntoTitle"
 
     init() {
         channelInput = UserDefaults.standard.string(forKey: Self.channelKey) ?? ""
         apiKey = UserDefaults.standard.string(forKey: Self.apiKeyKey) ?? ""
-        let savedInterval = UserDefaults.standard.integer(forKey: Self.intervalKey)
-        refreshIntervalMinutes = [1, 5, 15].contains(savedInterval) ? savedInterval : 15
+        if UserDefaults.standard.object(forKey: Self.intervalKey) == nil {
+            refreshIntervalMinutes = 15
+        } else {
+            let savedInterval = UserDefaults.standard.integer(forKey: Self.intervalKey)
+            refreshIntervalMinutes = min(max(savedInterval, 0), 1440)
+        }
+        if UserDefaults.standard.object(forKey: Self.mergeTitleKey) == nil {
+            mergeAllIntoTitle = true
+        } else {
+            mergeAllIntoTitle = UserDefaults.standard.bool(forKey: Self.mergeTitleKey)
+        }
     }
 
     func start() async {
@@ -145,7 +171,9 @@ final class YTWatchController: ObservableObject {
 
     private func scheduleAutoRefresh() {
         refreshTask?.cancel()
+        refreshTask = nil
         let minutes = refreshIntervalMinutes
+        guard minutes > 0 else { return }
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
@@ -298,7 +326,10 @@ final class YTWatchController: ObservableObject {
 
     private func updateNowPlaying(with stats: ChannelStats) {
         let isPlaying = player?.isPlaying ?? false
-        let duration = Double(refreshIntervalMinutes * 60)
+        let duration = Double(max(refreshIntervalMinutes, 60) * 60)
+        let title = mergeAllIntoTitle
+            ? "Sub: \(stats.subText) | View: \(stats.viewText) | Video: \(stats.videoText)"
+            : "Sub: \(stats.subText)"
         let elapsed: Double
         if let lastUpdated {
             elapsed = min(max(Date().timeIntervalSince(lastUpdated), 0), duration)
@@ -307,7 +338,7 @@ final class YTWatchController: ObservableObject {
         }
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = [
-            MPMediaItemPropertyTitle: "Sub: \(stats.subText)",
+            MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyArtist: "View: \(stats.viewText)",
             MPMediaItemPropertyAlbumTitle: "Video: \(stats.videoText)",
             MPMediaItemPropertyPlaybackDuration: duration,

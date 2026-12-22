@@ -17,17 +17,36 @@ struct ContentView: View {
                         .disabled(controller.isRunning)
                 }
 
-                Section(header: Text("Tự làm mới")) {
-                    Picker("Chu kỳ", selection: $controller.refreshIntervalMinutes) {
-                        Text("1 phút").tag(1)
-                        Text("5 phút").tag(5)
-                        Text("15 phút").tag(15)
+                Section(header: Text("Hiển thị")) {
+                    Toggle("Gộp Sub/View/Video vào tên bài", isOn: $controller.mergeAllIntoTitle)
+                }
+
+                Section(header: Text("Tự làm mới (0 = tắt)")) {
+                    HStack {
+                        Text("Chu kỳ (phút)")
+                        Spacer()
+                        TextField("15", value: $controller.refreshIntervalMinutes, formatter: Self.minutesFormatter)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 70)
+                        Stepper("", value: $controller.refreshIntervalMinutes, in: 0...1440)
+                            .labelsHidden()
+                    }
+                    Picker("Nhanh", selection: $controller.refreshIntervalMinutes) {
+                        Text("1").tag(1)
+                        Text("5").tag(5)
+                        Text("15").tag(15)
+                        Text("60").tag(60)
                     }
                     .pickerStyle(.segmented)
                 }
 
                 Section {
                     if controller.isRunning {
+                        Button(controller.isLoading ? "Đang làm mới..." : "Làm mới ngay") {
+                            Task { await controller.refresh() }
+                        }
+                        .disabled(controller.isLoading)
                         Button("Stop", role: .destructive) {
                             controller.stop()
                         }
@@ -64,6 +83,14 @@ struct ContentView: View {
         }
         .navigationViewStyle(.stack)
     }
+
+    private static let minutesFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .none
+        formatter.minimum = 0
+        formatter.maximum = 1440
+        return formatter
+    }()
 
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
