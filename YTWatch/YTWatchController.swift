@@ -185,6 +185,8 @@ final class YTWatchController: ObservableObject {
         customArtworkImage = resized
         customArtworkPreview = resized
         hasCustomArtwork = true
+        // Choosing an image means wanting it shown.
+        if !showArtwork { showArtwork = true }
         errorMessage = nil
         forceRefreshNowPlaying()
     }

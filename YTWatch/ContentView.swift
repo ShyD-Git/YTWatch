@@ -140,6 +140,7 @@ struct ContentView: View {
                         }
                     }
                     Text("Quota hôm nay (ước tính): \(controller.quotaUsedToday)/10.000 điểm")
+                    Text("Ảnh bìa Now Playing: \(controller.showArtwork ? "BẬT" : "TẮT")\(controller.hasCustomArtwork ? ", ảnh của anh" : ", ảnh tự vẽ")")
                 }
 
                 if let errorMessage = controller.errorMessage {
