@@ -21,6 +21,8 @@ struct ContentView: View {
                     Toggle("Gộp các dòng vào tên bài", isOn: $controller.mergeAllIntoTitle)
                     Toggle("Hiện tên kênh (nghệ sĩ)", isOn: $controller.showChannelName)
                     Toggle("Hiện thay đổi từ lúc Start", isOn: $controller.showDelta)
+                    Toggle("Ảnh bìa vẽ số tự động", isOn: $controller.showArtwork)
+                    Toggle("Hiện giờ cập nhật ở album", isOn: $controller.showUpdatedTime)
                 }
 
                 Section(header: Text("Các dòng (sửa chữ + bật/tắt)")) {
@@ -95,10 +97,17 @@ struct ContentView: View {
                     }
                 }
 
-                if let lastUpdated = controller.lastUpdated {
-                    Section {
+                Section(header: Text("Trạng thái")) {
+                    if let lastUpdated = controller.lastUpdated {
                         Text("Cập nhật gần nhất: \(Self.timeFormatter.string(from: lastUpdated))")
                     }
+                    if controller.isRunning, let nextRefreshDate = controller.nextRefreshDate {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let remaining = max(0, Int(nextRefreshDate.timeIntervalSince(context.date)))
+                            Text(String(format: "Làm mới sau: %02d:%02d", remaining / 60, remaining % 60))
+                        }
+                    }
+                    Text("Quota hôm nay (ước tính): \(controller.quotaUsedToday)/10.000 điểm")
                 }
 
                 if let errorMessage = controller.errorMessage {

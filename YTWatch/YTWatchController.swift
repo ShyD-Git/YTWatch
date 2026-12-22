@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import UIKit
 
 struct ChannelStats {
     let subText: String
@@ -90,6 +91,10 @@ final class YTWatchController: ObservableObject {
     @Published var videoLabel: String { didSet { saveDisplayOptions() } }
     @Published var showChannelName: Bool { didSet { saveDisplayOptions() } }
     @Published var showDelta: Bool { didSet { saveDisplayOptions() } }
+    @Published var showArtwork: Bool { didSet { saveDisplayOptions() } }
+    @Published var showUpdatedTime: Bool { didSet { saveDisplayOptions() } }
+    @Published private(set) var nextRefreshDate: Date?
+    @Published private(set) var quotaUsedToday: Int
 
     private var baselineSub: Int64?
     private var baselineView: Int64?
@@ -111,6 +116,10 @@ final class YTWatchController: ObservableObject {
     private static let videoLabelKey = "ytwatch.videoLabel"
     private static let showChannelNameKey = "ytwatch.showChannelName"
     private static let showDeltaKey = "ytwatch.showDelta"
+    private static let showArtworkKey = "ytwatch.showArtwork"
+    private static let showUpdatedTimeKey = "ytwatch.showUpdatedTime"
+    private static let quotaCountKey = "ytwatch.quotaCount"
+    private static let quotaDateKey = "ytwatch.quotaDate"
 
     init() {
         channelInput = UserDefaults.standard.string(forKey: Self.channelKey) ?? ""
@@ -135,6 +144,34 @@ final class YTWatchController: ObservableObject {
         videoLabel = defaults.string(forKey: Self.videoLabelKey) ?? "Video"
         showChannelName = defaults.bool(forKey: Self.showChannelNameKey)
         showDelta = defaults.bool(forKey: Self.showDeltaKey)
+        showArtwork = defaults.object(forKey: Self.showArtworkKey) == nil
+            ? true : defaults.bool(forKey: Self.showArtworkKey)
+        showUpdatedTime = defaults.object(forKey: Self.showUpdatedTimeKey) == nil
+            ? true : defaults.bool(forKey: Self.showUpdatedTimeKey)
+        if defaults.string(forKey: Self.quotaDateKey) == Self.pacificDateString() {
+            quotaUsedToday = defaults.integer(forKey: Self.quotaCountKey)
+        } else {
+            quotaUsedToday = 0
+        }
+    }
+
+    private static func pacificDateString() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "America/Los_Angeles")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: Date())
+    }
+
+    private func countQuotaUnit() {
+        let defaults = UserDefaults.standard
+        let today = Self.pacificDateString()
+        if defaults.string(forKey: Self.quotaDateKey) != today {
+            quotaUsedToday = 0
+            defaults.set(today, forKey: Self.quotaDateKey)
+        }
+        quotaUsedToday += 1
+        defaults.set(quotaUsedToday, forKey: Self.quotaCountKey)
     }
 
     private func saveDisplayOptions() {
@@ -147,6 +184,8 @@ final class YTWatchController: ObservableObject {
         defaults.set(videoLabel, forKey: Self.videoLabelKey)
         defaults.set(showChannelName, forKey: Self.showChannelNameKey)
         defaults.set(showDelta, forKey: Self.showDeltaKey)
+        defaults.set(showArtwork, forKey: Self.showArtworkKey)
+        defaults.set(showUpdatedTime, forKey: Self.showUpdatedTimeKey)
         if isRunning, let stats {
             updateNowPlaying(with: stats)
         }
@@ -194,6 +233,7 @@ final class YTWatchController: ObservableObject {
     func stop() {
         refreshTask?.cancel()
         refreshTask = nil
+        nextRefreshDate = nil
         setRemoteCommandsEnabled(false)
         stopPlayback()
         isRunning = false
@@ -228,12 +268,20 @@ final class YTWatchController: ObservableObject {
         refreshTask?.cancel()
         refreshTask = nil
         let minutes = refreshIntervalMinutes
-        guard minutes > 0 else { return }
+        guard minutes > 0 else {
+            nextRefreshDate = nil
+            return
+        }
+        nextRefreshDate = Date().addingTimeInterval(Double(minutes * 60))
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
                 guard !Task.isCancelled else { break }
                 await self?.refresh()
+                if let self, self.isRunning, self.refreshIntervalMinutes > 0 {
+                    self.nextRefreshDate = Date()
+                        .addingTimeInterval(Double(self.refreshIntervalMinutes * 60))
+                }
             }
         }
     }
@@ -261,6 +309,7 @@ final class YTWatchController: ObservableObject {
             throw YTWatchError.message("Không tạo được địa chỉ gọi API.")
         }
 
+        countQuotaUnit()
         let data: Data
         let response: URLResponse
         do {
@@ -434,18 +483,88 @@ final class YTWatchController: ObservableObject {
         } else {
             elapsed = 0
         }
-        let center = MPNowPlayingInfoCenter.default()
-        center.nowPlayingInfo = [
+        var albumText = album
+        if showUpdatedTime, let lastUpdated {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "vi_VN")
+            formatter.dateFormat = "HH:mm"
+            let timeText = formatter.string(from: lastUpdated)
+            albumText = albumText.isEmpty ? timeText : "\(albumText) | \(timeText)"
+        }
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyArtist: artist,
-            MPMediaItemPropertyAlbumTitle: album,
+            MPMediaItemPropertyAlbumTitle: albumText,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyIsLiveStream: false,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
+        if showArtwork {
+            info[MPMediaItemPropertyArtwork] = makeArtwork(for: stats)
+        }
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = info
         center.playbackState = isPlaying ? .playing : .paused
+    }
+
+    /// Artwork is redrawn from the current numbers on every update,
+    /// never a fixed image.
+    private func makeArtwork(for stats: ChannelStats) -> MPMediaItemArtwork {
+        let size = CGSize(width: 800, height: 800)
+        let lines = displayLines(for: stats)
+        let channelTitle = stats.channelTitle ?? "YTWatch"
+        let updatedText: String
+        if let lastUpdated {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "vi_VN")
+            formatter.dateFormat = "HH:mm:ss dd/MM"
+            updatedText = formatter.string(from: lastUpdated)
+        } else {
+            updatedText = ""
+        }
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            let rect = CGRect(origin: .zero, size: size)
+            UIColor(red: 0.04, green: 0.07, blue: 0.16, alpha: 1).setFill()
+            context.fill(rect)
+            UIColor(red: 0.0, green: 0.85, blue: 0.65, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: size.width, height: 18))
+
+            let titleAttributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.boldSystemFont(ofSize: 44),
+                .foregroundColor: UIColor.white
+            ]
+            (channelTitle as NSString).draw(
+                in: CGRect(x: 56, y: 56, width: size.width - 112, height: 60),
+                withAttributes: titleAttributes
+            )
+
+            let shownLines = lines.isEmpty ? ["YTWatch"] : lines
+            let lineHeight = min(190.0, 560.0 / Double(shownLines.count))
+            let fontSize = min(96.0, lineHeight * 0.62)
+            let lineAttributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.boldSystemFont(ofSize: fontSize),
+                .foregroundColor: UIColor.white
+            ]
+            for (index, text) in shownLines.enumerated() {
+                (text as NSString).draw(
+                    in: CGRect(x: 56, y: 150 + Double(index) * lineHeight,
+                               width: size.width - 112, height: lineHeight),
+                    withAttributes: lineAttributes
+                )
+            }
+
+            let footerAttributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 36),
+                .foregroundColor: UIColor(white: 1, alpha: 0.75)
+            ]
+            (updatedText as NSString).draw(
+                in: CGRect(x: 56, y: size.height - 96, width: size.width - 112, height: 48),
+                withAttributes: footerAttributes
+            )
+        }
+        return MPMediaItemArtwork(boundsSize: size) { _ in image }
     }
 
     // MARK: - Remote commands (watch / Control Center)
