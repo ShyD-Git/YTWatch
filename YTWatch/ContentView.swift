@@ -4,6 +4,8 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var controller = YTWatchController()
     @State private var artworkPickerItem: PhotosPickerItem?
+    @State private var pendingArtworkImage: UIImage?
+    @State private var showArtworkCrop = false
 
     var body: some View {
         NavigationView {
@@ -28,6 +30,16 @@ struct ContentView: View {
                     PhotosPicker(selection: $artworkPickerItem, matching: .images) {
                         Text(controller.hasCustomArtwork
                              ? "Đổi ảnh bìa của anh" : "Chọn ảnh bìa của anh")
+                    }
+                    if let preview = controller.customArtworkPreview {
+                        HStack {
+                            Image(uiImage: preview)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 72, height: 72)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            Text("Ảnh bìa của anh đang dùng")
+                        }
                     }
                     if controller.hasCustomArtwork {
                         Toggle("Vẽ số lên ảnh của anh",
@@ -149,4 +161,82 @@ struct ContentView: View {
         formatter.dateFormat = "HH:mm:ss dd/MM/yyyy"
         return formatter
     }()
+}
+
+
+/// Square crop: drag to move, pinch or slider to zoom.
+struct ArtworkCropView: View {
+    let image: UIImage
+    let onConfirm: (UIImage) -> Void
+    let onCancel: () -> Void
+
+    @State private var scale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var dragStartOffset: CGSize = .zero
+    @State private var pinchStartScale: CGFloat = 1
+
+    private let box: CGFloat = 320
+
+    private var baseScale: CGFloat {
+        max(box / image.size.width, box / image.size.height)
+    }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("Cắt ảnh bìa vuông")
+                .font(.headline)
+            ZStack {
+                Image(uiImage: image)
+                    .resizable()
+                    .frame(width: image.size.width * baseScale * scale,
+                           height: image.size.height * baseScale * scale)
+                    .offset(offset)
+            }
+            .frame(width: box, height: box)
+            .clipped()
+            .gesture(
+                DragGesture()
+                    .onChanged { value in
+                        offset = CGSize(
+                            width: dragStartOffset.width + value.translation.width,
+                            height: dragStartOffset.height + value.translation.height)
+                    }
+                    .onEnded { _ in dragStartOffset = offset }
+            )
+            .gesture(
+                MagnificationGesture()
+                    .onChanged { value in
+                        scale = min(max(pinchStartScale * value, 1), 4)
+                    }
+                    .onEnded { _ in pinchStartScale = scale }
+            )
+            HStack {
+                Text("Thu phóng")
+                Slider(value: $scale, in: 1...4)
+            }
+            .padding(.horizontal)
+            HStack {
+                Button("Hủy", role: .cancel) { onCancel() }
+                Spacer()
+                Button("Dùng ảnh này") { onConfirm(renderCropped()) }
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(.horizontal)
+        }
+        .padding(.vertical)
+    }
+
+    private func renderCropped() -> UIImage {
+        let output: CGFloat = 1000
+        let factor = output / box
+        let drawSize = CGSize(width: image.size.width * baseScale * scale * factor,
+                              height: image.size.height * baseScale * scale * factor)
+        let drawOrigin = CGPoint(
+            x: (output - drawSize.width) / 2 + offset.width * factor,
+            y: (output - drawSize.height) / 2 + offset.height * factor)
+        return UIGraphicsImageRenderer(size: CGSize(width: output, height: output))
+            .image { _ in
+                image.draw(in: CGRect(origin: drawOrigin, size: drawSize))
+            }
+    }
 }

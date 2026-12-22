@@ -96,6 +96,7 @@ final class YTWatchController: ObservableObject {
     @Published private(set) var nextRefreshDate: Date?
     @Published private(set) var quotaUsedToday: Int
     @Published private(set) var hasCustomArtwork: Bool
+    @Published private(set) var customArtworkPreview: UIImage?
     @Published var overlayOnCustomArtwork: Bool { didSet { saveDisplayOptions() } }
     private var customArtworkImage: UIImage?
 
@@ -167,36 +168,48 @@ final class YTWatchController: ObservableObject {
         if let data = try? Data(contentsOf: Self.customArtworkURL),
            let image = UIImage(data: data) {
             customArtworkImage = image
+            customArtworkPreview = image
             hasCustomArtwork = true
         } else {
             customArtworkImage = nil
+            customArtworkPreview = nil
             hasCustomArtwork = false
         }
     }
 
-    func setCustomArtwork(data: Data) {
-        guard let image = UIImage(data: data) else {
-            errorMessage = "Không đọc được ảnh đã chọn."
-            return
-        }
+    func setCustomArtwork(image: UIImage) {
         let resized = Self.resized(image, maxDimension: 1000)
         if let jpeg = resized.jpegData(compressionQuality: 0.85) {
             try? jpeg.write(to: Self.customArtworkURL, options: .atomic)
         }
         customArtworkImage = resized
+        customArtworkPreview = resized
         hasCustomArtwork = true
-        if isRunning, let stats {
-            updateNowPlaying(with: stats)
+        errorMessage = nil
+        forceRefreshNowPlaying()
+    }
+
+    /// Clear then re-set Now Playing so Control Center / the watch
+    /// drop their cached artwork instead of keeping the old image.
+    private func forceRefreshNowPlaying() {
+        guard isRunning, let stats else { return }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, self.isRunning else { return }
+            self.updateNowPlaying(with: stats)
         }
+    }
+
+    func reportArtworkLoadFailure() {
+        errorMessage = "Không tải được ảnh đã chọn (có thể ảnh đang ở iCloud). Thử ảnh khác hoặc mở ảnh trong Ảnh trước."
     }
 
     func removeCustomArtwork() {
         try? FileManager.default.removeItem(at: Self.customArtworkURL)
         customArtworkImage = nil
+        customArtworkPreview = nil
         hasCustomArtwork = false
-        if isRunning, let stats {
-            updateNowPlaying(with: stats)
-        }
+        forceRefreshNowPlaying()
     }
 
     private static func resized(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
