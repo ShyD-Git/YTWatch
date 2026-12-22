@@ -95,6 +95,9 @@ final class YTWatchController: ObservableObject {
     @Published var showUpdatedTime: Bool { didSet { saveDisplayOptions() } }
     @Published private(set) var nextRefreshDate: Date?
     @Published private(set) var quotaUsedToday: Int
+    @Published private(set) var hasCustomArtwork: Bool
+    @Published var overlayOnCustomArtwork: Bool { didSet { saveDisplayOptions() } }
+    private var customArtworkImage: UIImage?
 
     private var baselineSub: Int64?
     private var baselineView: Int64?
@@ -120,6 +123,12 @@ final class YTWatchController: ObservableObject {
     private static let showUpdatedTimeKey = "ytwatch.showUpdatedTime"
     private static let quotaCountKey = "ytwatch.quotaCount"
     private static let quotaDateKey = "ytwatch.quotaDate"
+    private static let overlayCustomKey = "ytwatch.overlayOnCustomArtwork"
+
+    private static var customArtworkURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("custom-artwork.jpg")
+    }
 
     init() {
         channelInput = UserDefaults.standard.string(forKey: Self.channelKey) ?? ""
@@ -153,6 +162,52 @@ final class YTWatchController: ObservableObject {
         } else {
             quotaUsedToday = 0
         }
+        overlayOnCustomArtwork = defaults.object(forKey: Self.overlayCustomKey) == nil
+            ? true : defaults.bool(forKey: Self.overlayCustomKey)
+        if let data = try? Data(contentsOf: Self.customArtworkURL),
+           let image = UIImage(data: data) {
+            customArtworkImage = image
+            hasCustomArtwork = true
+        } else {
+            customArtworkImage = nil
+            hasCustomArtwork = false
+        }
+    }
+
+    func setCustomArtwork(data: Data) {
+        guard let image = UIImage(data: data) else {
+            errorMessage = "Không đọc được ảnh đã chọn."
+            return
+        }
+        let resized = Self.resized(image, maxDimension: 1000)
+        if let jpeg = resized.jpegData(compressionQuality: 0.85) {
+            try? jpeg.write(to: Self.customArtworkURL, options: .atomic)
+        }
+        customArtworkImage = resized
+        hasCustomArtwork = true
+        if isRunning, let stats {
+            updateNowPlaying(with: stats)
+        }
+    }
+
+    func removeCustomArtwork() {
+        try? FileManager.default.removeItem(at: Self.customArtworkURL)
+        customArtworkImage = nil
+        hasCustomArtwork = false
+        if isRunning, let stats {
+            updateNowPlaying(with: stats)
+        }
+    }
+
+    private static func resized(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let longest = max(image.size.width, image.size.height)
+        guard longest > maxDimension else { return image }
+        let scale = maxDimension / longest
+        let newSize = CGSize(width: image.size.width * scale,
+                             height: image.size.height * scale)
+        return UIGraphicsImageRenderer(size: newSize).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: newSize))
+        }
     }
 
     private static func pacificDateString() -> String {
@@ -185,6 +240,7 @@ final class YTWatchController: ObservableObject {
         defaults.set(showChannelName, forKey: Self.showChannelNameKey)
         defaults.set(showDelta, forKey: Self.showDeltaKey)
         defaults.set(showArtwork, forKey: Self.showArtworkKey)
+        defaults.set(overlayOnCustomArtwork, forKey: Self.overlayCustomKey)
         defaults.set(showUpdatedTime, forKey: Self.showUpdatedTimeKey)
         if isRunning, let stats {
             updateNowPlaying(with: stats)
@@ -524,12 +580,31 @@ final class YTWatchController: ObservableObject {
         } else {
             updatedText = ""
         }
+        let customImage = customArtworkImage
+        let overlay = overlayOnCustomArtwork
         let image = UIGraphicsImageRenderer(size: size).image { context in
             let rect = CGRect(origin: .zero, size: size)
-            UIColor(red: 0.04, green: 0.07, blue: 0.16, alpha: 1).setFill()
-            context.fill(rect)
-            UIColor(red: 0.0, green: 0.85, blue: 0.65, alpha: 1).setFill()
-            context.fill(CGRect(x: 0, y: 0, width: size.width, height: 18))
+            if let customImage {
+                // Aspect-fill crop to square.
+                let scale = max(size.width / customImage.size.width,
+                                size.height / customImage.size.height)
+                let drawSize = CGSize(width: customImage.size.width * scale,
+                                      height: customImage.size.height * scale)
+                customImage.draw(in: CGRect(
+                    x: (size.width - drawSize.width) / 2,
+                    y: (size.height - drawSize.height) / 2,
+                    width: drawSize.width, height: drawSize.height))
+                if overlay {
+                    UIColor.black.withAlphaComponent(0.45).setFill()
+                    context.fill(rect)
+                }
+            } else {
+                UIColor(red: 0.04, green: 0.07, blue: 0.16, alpha: 1).setFill()
+                context.fill(rect)
+                UIColor(red: 0.0, green: 0.85, blue: 0.65, alpha: 1).setFill()
+                context.fill(CGRect(x: 0, y: 0, width: size.width, height: 18))
+            }
+            guard customImage == nil || overlay else { return }
 
             let titleAttributes: [NSAttributedString.Key: Any] = [
                 .font: UIFont.boldSystemFont(ofSize: 44),

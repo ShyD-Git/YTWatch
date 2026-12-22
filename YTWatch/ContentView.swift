@@ -1,7 +1,9 @@
+import PhotosUI
 import SwiftUI
 
 struct ContentView: View {
     @StateObject private var controller = YTWatchController()
+    @State private var artworkPickerItem: PhotosPickerItem?
 
     var body: some View {
         NavigationView {
@@ -23,6 +25,17 @@ struct ContentView: View {
                     Toggle("Hiện thay đổi từ lúc Start", isOn: $controller.showDelta)
                     Toggle("Ảnh bìa vẽ số tự động", isOn: $controller.showArtwork)
                     Toggle("Hiện giờ cập nhật ở album", isOn: $controller.showUpdatedTime)
+                    PhotosPicker(selection: $artworkPickerItem, matching: .images) {
+                        Text(controller.hasCustomArtwork
+                             ? "Đổi ảnh bìa của anh" : "Chọn ảnh bìa của anh")
+                    }
+                    if controller.hasCustomArtwork {
+                        Toggle("Vẽ số lên ảnh của anh",
+                               isOn: $controller.overlayOnCustomArtwork)
+                        Button("Xóa ảnh bìa của anh", role: .destructive) {
+                            controller.removeCustomArtwork()
+                        }
+                    }
                 }
 
                 Section(header: Text("Các dòng (sửa chữ + bật/tắt)")) {
