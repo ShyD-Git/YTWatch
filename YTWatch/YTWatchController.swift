@@ -6,6 +6,10 @@ struct ChannelStats {
     let subText: String
     let viewText: String
     let videoText: String
+    let subValue: Int64?
+    let viewValue: Int64?
+    let channelTitle: String?
+    let channelHandle: String?
 }
 
 enum YTWatchError: LocalizedError {
@@ -27,7 +31,12 @@ private struct ChannelsResponse: Decodable {
             let hiddenSubscriberCount: Bool?
             let videoCount: String?
         }
+        struct Snippet: Decodable {
+            let title: String?
+            let customUrl: String?
+        }
         let statistics: Statistics
+        let snippet: Snippet?
     }
     let items: [Item]?
 }
@@ -73,6 +82,18 @@ final class YTWatchController: ObservableObject {
         }
     }
 
+    @Published var showSubLine: Bool { didSet { saveDisplayOptions() } }
+    @Published var showViewLine: Bool { didSet { saveDisplayOptions() } }
+    @Published var showVideoLine: Bool { didSet { saveDisplayOptions() } }
+    @Published var subLabel: String { didSet { saveDisplayOptions() } }
+    @Published var viewLabel: String { didSet { saveDisplayOptions() } }
+    @Published var videoLabel: String { didSet { saveDisplayOptions() } }
+    @Published var showChannelName: Bool { didSet { saveDisplayOptions() } }
+    @Published var showDelta: Bool { didSet { saveDisplayOptions() } }
+
+    private var baselineSub: Int64?
+    private var baselineView: Int64?
+
     private var player: AVAudioPlayer?
     private var refreshTask: Task<Void, Never>?
     private var interruptionObserver: NSObjectProtocol?
@@ -82,6 +103,14 @@ final class YTWatchController: ObservableObject {
     private static let apiKeyKey = "ytwatch.apiKey"
     private static let intervalKey = "ytwatch.refreshIntervalMinutes"
     private static let mergeTitleKey = "ytwatch.mergeAllIntoTitle"
+    private static let showSubKey = "ytwatch.showSubLine"
+    private static let showViewKey = "ytwatch.showViewLine"
+    private static let showVideoKey = "ytwatch.showVideoLine"
+    private static let subLabelKey = "ytwatch.subLabel"
+    private static let viewLabelKey = "ytwatch.viewLabel"
+    private static let videoLabelKey = "ytwatch.videoLabel"
+    private static let showChannelNameKey = "ytwatch.showChannelName"
+    private static let showDeltaKey = "ytwatch.showDelta"
 
     init() {
         channelInput = UserDefaults.standard.string(forKey: Self.channelKey) ?? ""
@@ -96,6 +125,30 @@ final class YTWatchController: ObservableObject {
             mergeAllIntoTitle = true
         } else {
             mergeAllIntoTitle = UserDefaults.standard.bool(forKey: Self.mergeTitleKey)
+        }
+        let defaults = UserDefaults.standard
+        showSubLine = defaults.object(forKey: Self.showSubKey) == nil ? true : defaults.bool(forKey: Self.showSubKey)
+        showViewLine = defaults.object(forKey: Self.showViewKey) == nil ? true : defaults.bool(forKey: Self.showViewKey)
+        showVideoLine = defaults.object(forKey: Self.showVideoKey) == nil ? true : defaults.bool(forKey: Self.showVideoKey)
+        subLabel = defaults.string(forKey: Self.subLabelKey) ?? "Sub"
+        viewLabel = defaults.string(forKey: Self.viewLabelKey) ?? "View"
+        videoLabel = defaults.string(forKey: Self.videoLabelKey) ?? "Video"
+        showChannelName = defaults.bool(forKey: Self.showChannelNameKey)
+        showDelta = defaults.bool(forKey: Self.showDeltaKey)
+    }
+
+    private func saveDisplayOptions() {
+        let defaults = UserDefaults.standard
+        defaults.set(showSubLine, forKey: Self.showSubKey)
+        defaults.set(showViewLine, forKey: Self.showViewKey)
+        defaults.set(showVideoLine, forKey: Self.showVideoKey)
+        defaults.set(subLabel, forKey: Self.subLabelKey)
+        defaults.set(viewLabel, forKey: Self.viewLabelKey)
+        defaults.set(videoLabel, forKey: Self.videoLabelKey)
+        defaults.set(showChannelName, forKey: Self.showChannelNameKey)
+        defaults.set(showDelta, forKey: Self.showDeltaKey)
+        if isRunning, let stats {
+            updateNowPlaying(with: stats)
         }
     }
 
@@ -124,6 +177,8 @@ final class YTWatchController: ObservableObject {
             configureInterruptionObserver()
             try startSilentPlayback()
             stats = fetched
+            baselineSub = fetched.subValue
+            baselineView = fetched.viewValue
             lastUpdated = Date()
             isRunning = true
             setRemoteCommandsEnabled(true)
@@ -192,7 +247,7 @@ final class YTWatchController: ObservableObject {
         components.path = "/youtube/v3/channels"
 
         var queryItems = [
-            URLQueryItem(name: "part", value: "statistics"),
+            URLQueryItem(name: "part", value: "statistics,snippet"),
             URLQueryItem(name: "key", value: apiKey)
         ]
         if let channelID = Self.channelID(from: channel) {
@@ -232,9 +287,10 @@ final class YTWatchController: ObservableObject {
         } catch {
             throw YTWatchError.message("Không đọc được dữ liệu kênh từ API.")
         }
-        guard let statistics = decoded.items?.first?.statistics else {
+        guard let item = decoded.items?.first else {
             throw YTWatchError.message("Không tìm thấy kênh. Kiểm tra lại handle hoặc Channel ID.")
         }
+        let statistics = item.statistics
 
         let subText: String
         if statistics.hiddenSubscriberCount == true {
@@ -245,7 +301,11 @@ final class YTWatchController: ObservableObject {
         return ChannelStats(
             subText: subText,
             viewText: Self.formatted(statistics.viewCount),
-            videoText: Self.formatted(statistics.videoCount)
+            videoText: Self.formatted(statistics.videoCount),
+            subValue: statistics.subscriberCount.flatMap { Int64($0) },
+            viewValue: statistics.viewCount.flatMap { Int64($0) },
+            channelTitle: item.snippet?.title,
+            channelHandle: item.snippet?.customUrl
         )
     }
 
@@ -324,12 +384,50 @@ final class YTWatchController: ObservableObject {
         )
     }
 
+    private func line(label: String, value: String) -> String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? value : "\(trimmed): \(value)"
+    }
+
+    private func deltaText(current: Int64?, baseline: Int64?) -> String {
+        guard showDelta, let current, let baseline, current != baseline else { return "" }
+        let delta = current - baseline
+        let sign = delta > 0 ? "+" : "-"
+        return " (\(sign)\(Self.formatted(String(abs(delta)))))"
+    }
+
+    private func displayLines(for stats: ChannelStats) -> [String] {
+        var lines: [String] = []
+        if showSubLine {
+            lines.append(line(label: subLabel, value: stats.subText)
+                + deltaText(current: stats.subValue, baseline: baselineSub))
+        }
+        if showViewLine {
+            lines.append(line(label: viewLabel, value: stats.viewText)
+                + deltaText(current: stats.viewValue, baseline: baselineView))
+        }
+        if showVideoLine {
+            lines.append(line(label: videoLabel, value: stats.videoText))
+        }
+        return lines
+    }
+
     private func updateNowPlaying(with stats: ChannelStats) {
         let isPlaying = player?.isPlaying ?? false
         let duration = Double(max(refreshIntervalMinutes, 60) * 60)
+        let lines = displayLines(for: stats)
         let title = mergeAllIntoTitle
-            ? "Sub: \(stats.subText) | View: \(stats.viewText) | Video: \(stats.videoText)"
-            : "Sub: \(stats.subText)"
+            ? (lines.isEmpty ? "YTWatch" : lines.joined(separator: " | "))
+            : (lines.first ?? "YTWatch")
+        let artist: String
+        let album: String
+        if showChannelName, let channelTitle = stats.channelTitle, !channelTitle.isEmpty {
+            artist = channelTitle
+            album = stats.channelHandle ?? line(label: videoLabel, value: stats.videoText)
+        } else {
+            artist = showViewLine ? line(label: viewLabel, value: stats.viewText) : (stats.channelTitle ?? "")
+            album = showVideoLine ? line(label: videoLabel, value: stats.videoText) : (stats.channelHandle ?? "")
+        }
         let elapsed: Double
         if let lastUpdated {
             elapsed = min(max(Date().timeIntervalSince(lastUpdated), 0), duration)
@@ -339,8 +437,8 @@ final class YTWatchController: ObservableObject {
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = [
             MPMediaItemPropertyTitle: title,
-            MPMediaItemPropertyArtist: "View: \(stats.viewText)",
-            MPMediaItemPropertyAlbumTitle: "Video: \(stats.videoText)",
+            MPMediaItemPropertyArtist: artist,
+            MPMediaItemPropertyAlbumTitle: album,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,

@@ -18,7 +18,27 @@ struct ContentView: View {
                 }
 
                 Section(header: Text("Hiển thị")) {
-                    Toggle("Gộp Sub/View/Video vào tên bài", isOn: $controller.mergeAllIntoTitle)
+                    Toggle("Gộp các dòng vào tên bài", isOn: $controller.mergeAllIntoTitle)
+                    Toggle("Hiện tên kênh (nghệ sĩ)", isOn: $controller.showChannelName)
+                    Toggle("Hiện thay đổi từ lúc Start", isOn: $controller.showDelta)
+                }
+
+                Section(header: Text("Các dòng (sửa chữ + bật/tắt)")) {
+                    HStack {
+                        Toggle("", isOn: $controller.showSubLine).labelsHidden()
+                        TextField("Sub", text: $controller.subLabel)
+                            .autocorrectionDisabled()
+                    }
+                    HStack {
+                        Toggle("", isOn: $controller.showViewLine).labelsHidden()
+                        TextField("View", text: $controller.viewLabel)
+                            .autocorrectionDisabled()
+                    }
+                    HStack {
+                        Toggle("", isOn: $controller.showVideoLine).labelsHidden()
+                        TextField("Video", text: $controller.videoLabel)
+                            .autocorrectionDisabled()
+                    }
                 }
 
                 Section(header: Text("Tự làm mới (0 = tắt)")) {
@@ -60,9 +80,18 @@ struct ContentView: View {
 
                 if let stats = controller.stats {
                     Section(header: Text("Now Playing")) {
-                        Text("Sub: \(stats.subText)")
-                        Text("View: \(stats.viewText)")
-                        Text("Video: \(stats.videoText)")
+                        if controller.showSubLine {
+                            Text("\(controller.subLabel): \(stats.subText)")
+                        }
+                        if controller.showViewLine {
+                            Text("\(controller.viewLabel): \(stats.viewText)")
+                        }
+                        if controller.showVideoLine {
+                            Text("\(controller.videoLabel): \(stats.videoText)")
+                        }
+                        if let channelTitle = stats.channelTitle {
+                            Text("Kênh: \(channelTitle)")
+                        }
                     }
                 }
 
