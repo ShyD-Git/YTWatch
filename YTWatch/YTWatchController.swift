@@ -48,15 +48,29 @@ final class YTWatchController: ObservableObject {
     @Published private(set) var stats: ChannelStats?
     @Published private(set) var lastUpdated: Date?
     @Published private(set) var errorMessage: String?
+    @Published var refreshIntervalMinutes: Int {
+        didSet {
+            UserDefaults.standard.set(refreshIntervalMinutes, forKey: Self.intervalKey)
+            if isRunning {
+                scheduleAutoRefresh()
+            }
+        }
+    }
 
     private var player: AVAudioPlayer?
+    private var refreshTask: Task<Void, Never>?
+    private var interruptionObserver: NSObjectProtocol?
+    private var remoteCommandsConfigured = false
 
     private static let channelKey = "ytwatch.channel"
     private static let apiKeyKey = "ytwatch.apiKey"
+    private static let intervalKey = "ytwatch.refreshIntervalMinutes"
 
     init() {
         channelInput = UserDefaults.standard.string(forKey: Self.channelKey) ?? ""
         apiKey = UserDefaults.standard.string(forKey: Self.apiKeyKey) ?? ""
+        let savedInterval = UserDefaults.standard.integer(forKey: Self.intervalKey)
+        refreshIntervalMinutes = [1, 5, 15].contains(savedInterval) ? savedInterval : 15
     }
 
     func start() async {
@@ -80,11 +94,15 @@ final class YTWatchController: ObservableObject {
 
         do {
             let fetched = try await fetchStats(channel: channel, apiKey: key)
+            configureRemoteCommands()
+            configureInterruptionObserver()
             try startSilentPlayback()
             stats = fetched
             lastUpdated = Date()
             isRunning = true
+            setRemoteCommandsEnabled(true)
             updateNowPlaying(with: fetched)
+            scheduleAutoRefresh()
         } catch {
             errorMessage = error.localizedDescription
             stopPlayback()
@@ -93,8 +111,48 @@ final class YTWatchController: ObservableObject {
     }
 
     func stop() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        setRemoteCommandsEnabled(false)
         stopPlayback()
         isRunning = false
+    }
+
+    /// Fetch again and update Now Playing. On error the old numbers stay,
+    /// the error shows in the app, and nothing retries until the next
+    /// scheduled refresh or a remote next/previous press.
+    func refresh() async {
+        guard isRunning, !isLoading else { return }
+        let channel = channelInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !channel.isEmpty, !key.isEmpty else { return }
+
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let fetched = try await fetchStats(channel: channel, apiKey: key)
+            stats = fetched
+            lastUpdated = Date()
+            errorMessage = nil
+            updateNowPlaying(with: fetched)
+        } catch {
+            errorMessage = error.localizedDescription
+            if let stats {
+                updateNowPlaying(with: stats)
+            }
+        }
+    }
+
+    private func scheduleAutoRefresh() {
+        refreshTask?.cancel()
+        let minutes = refreshIntervalMinutes
+        refreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+                guard !Task.isCancelled else { break }
+                await self?.refresh()
+            }
+        }
     }
 
     // MARK: - YouTube Data API v3
@@ -198,7 +256,9 @@ final class YTWatchController: ObservableObject {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.usesGroupingSeparator = true
         formatter.groupingSeparator = ","
+        formatter.groupingSize = 3
         return formatter.string(from: NSNumber(value: number)) ?? raw
     }
 
@@ -237,16 +297,124 @@ final class YTWatchController: ObservableObject {
     }
 
     private func updateNowPlaying(with stats: ChannelStats) {
+        let isPlaying = player?.isPlaying ?? false
+        let duration = Double(refreshIntervalMinutes * 60)
+        let elapsed: Double
+        if let lastUpdated {
+            elapsed = min(max(Date().timeIntervalSince(lastUpdated), 0), duration)
+        } else {
+            elapsed = 0
+        }
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = [
             MPMediaItemPropertyTitle: "Sub: \(stats.subText)",
             MPMediaItemPropertyArtist: "View: \(stats.viewText)",
             MPMediaItemPropertyAlbumTitle: "Video: \(stats.videoText)",
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyIsLiveStream: false,
-            MPNowPlayingInfoPropertyPlaybackRate: 1.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
-        center.playbackState = .playing
+        center.playbackState = isPlaying ? .playing : .paused
+    }
+
+    // MARK: - Remote commands (watch / Control Center)
+
+    private func configureRemoteCommands() {
+        guard !remoteCommandsConfigured else { return }
+        remoteCommandsConfigured = true
+        let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.resumePlayback() }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.pausePlayback() }
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.player?.isPlaying == true {
+                    self.pausePlayback()
+                } else {
+                    self.resumePlayback()
+                }
+            }
+            return .success
+        }
+        // Next / previous on the watch or in Control Center = refresh now.
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.refresh() }
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.refresh() }
+            return .success
+        }
+    }
+
+    private func setRemoteCommandsEnabled(_ enabled: Bool) {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = enabled
+        center.pauseCommand.isEnabled = enabled
+        center.togglePlayPauseCommand.isEnabled = enabled
+        center.nextTrackCommand.isEnabled = enabled
+        center.previousTrackCommand.isEnabled = enabled
+    }
+
+    private func resumePlayback() {
+        guard isRunning else { return }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        player?.play()
+        if let stats {
+            updateNowPlaying(with: stats)
+        }
+    }
+
+    private func pausePlayback() {
+        player?.pause()
+        if let stats {
+            updateNowPlaying(with: stats)
+        }
+    }
+
+    // MARK: - Audio interruptions (calls, Siri, ...)
+
+    private func configureInterruptionObserver() {
+        guard interruptionObserver == nil else { return }
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let userInfo = notification.userInfo,
+                  let typeValue = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeValue)
+            else { return }
+            let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
+                .contains(.shouldResume)
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning else { return }
+                switch type {
+                case .began:
+                    if let stats = self.stats {
+                        self.updateNowPlaying(with: stats)
+                    }
+                case .ended:
+                    if shouldResume {
+                        self.resumePlayback()
+                    } else if let stats = self.stats {
+                        self.updateNowPlaying(with: stats)
+                    }
+                @unknown default:
+                    break
+                }
+            }
+        }
     }
 
     /// One second of 8 kHz 16-bit mono silence, generated in code (no audio file).

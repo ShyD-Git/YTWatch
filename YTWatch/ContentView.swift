@@ -17,6 +17,15 @@ struct ContentView: View {
                         .disabled(controller.isRunning)
                 }
 
+                Section(header: Text("Tự làm mới")) {
+                    Picker("Chu kỳ", selection: $controller.refreshIntervalMinutes) {
+                        Text("1 phút").tag(1)
+                        Text("5 phút").tag(5)
+                        Text("15 phút").tag(15)
+                    }
+                    .pickerStyle(.segmented)
+                }
+
                 Section {
                     if controller.isRunning {
                         Button("Stop", role: .destructive) {
