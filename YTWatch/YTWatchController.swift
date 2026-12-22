@@ -581,7 +581,7 @@ final class YTWatchController: ObservableObject {
     /// Artwork is redrawn from the current numbers on every update,
     /// never a fixed image.
     private func makeArtwork(for stats: ChannelStats) -> MPMediaItemArtwork {
-        let size = CGSize(width: 800, height: 800)
+        let size = CGSize(width: 600, height: 600)
         let lines = displayLines(for: stats)
         let channelTitle = stats.channelTitle ?? "YTWatch"
         let updatedText: String
@@ -595,7 +595,10 @@ final class YTWatchController: ObservableObject {
         }
         let customImage = customArtworkImage
         let overlay = overlayOnCustomArtwork
-        let image = UIGraphicsImageRenderer(size: size).image { context in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
             let rect = CGRect(origin: .zero, size: size)
             if let customImage {
                 // Aspect-fill crop to square.
@@ -615,44 +618,56 @@ final class YTWatchController: ObservableObject {
                 UIColor(red: 0.04, green: 0.07, blue: 0.16, alpha: 1).setFill()
                 context.fill(rect)
                 UIColor(red: 0.0, green: 0.85, blue: 0.65, alpha: 1).setFill()
-                context.fill(CGRect(x: 0, y: 0, width: size.width, height: 18))
+                context.fill(CGRect(x: 0, y: 0, width: size.width, height: 14))
             }
             guard customImage == nil || overlay else { return }
 
             let titleAttributes: [NSAttributedString.Key: Any] = [
-                .font: UIFont.boldSystemFont(ofSize: 44),
+                .font: UIFont.boldSystemFont(ofSize: 34),
                 .foregroundColor: UIColor.white
             ]
             (channelTitle as NSString).draw(
-                in: CGRect(x: 56, y: 56, width: size.width - 112, height: 60),
+                in: CGRect(x: 42, y: 42, width: size.width - 84, height: 46),
                 withAttributes: titleAttributes
             )
 
             let shownLines = lines.isEmpty ? ["YTWatch"] : lines
-            let lineHeight = min(190.0, 560.0 / Double(shownLines.count))
-            let fontSize = min(96.0, lineHeight * 0.62)
+            let lineHeight = min(145.0, 420.0 / Double(shownLines.count))
+            let fontSize = min(72.0, lineHeight * 0.62)
             let lineAttributes: [NSAttributedString.Key: Any] = [
                 .font: UIFont.boldSystemFont(ofSize: fontSize),
                 .foregroundColor: UIColor.white
             ]
             for (index, text) in shownLines.enumerated() {
                 (text as NSString).draw(
-                    in: CGRect(x: 56, y: 150 + Double(index) * lineHeight,
-                               width: size.width - 112, height: lineHeight),
+                    in: CGRect(x: 42, y: 112 + Double(index) * lineHeight,
+                               width: size.width - 84, height: lineHeight),
                     withAttributes: lineAttributes
                 )
             }
 
             let footerAttributes: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 36),
+                .font: UIFont.systemFont(ofSize: 28),
                 .foregroundColor: UIColor(white: 1, alpha: 0.75)
             ]
             (updatedText as NSString).draw(
-                in: CGRect(x: 56, y: size.height - 96, width: size.width - 112, height: 48),
+                in: CGRect(x: 42, y: size.height - 72, width: size.width - 84, height: 38),
                 withAttributes: footerAttributes
             )
         }
-        return MPMediaItemArtwork(boundsSize: size) { _ in image }
+        // Return exactly the size the system asks for; some iOS versions
+        // drop artwork whose handler ignores the requested size.
+        return MPMediaItemArtwork(boundsSize: size) { requestedSize in
+            guard requestedSize.width > 0, requestedSize.height > 0,
+                  requestedSize != size else { return image }
+            let requestFormat = UIGraphicsImageRendererFormat()
+            requestFormat.scale = 1
+            requestFormat.opaque = true
+            return UIGraphicsImageRenderer(size: requestedSize, format: requestFormat)
+                .image { _ in
+                    image.draw(in: CGRect(origin: .zero, size: requestedSize))
+                }
+        }
     }
 
     // MARK: - Remote commands (watch / Control Center)
